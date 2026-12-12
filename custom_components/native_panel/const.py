@@ -1,12 +1,12 @@
 """Constants for Native Home Panel."""
 DOMAIN = "native_panel"
-VERSION = "0.7.16"
+VERSION = "0.7.17"
 MAX_JSON = 65536
 MAX_UPLOAD = 4 * 1024 * 1024
 MAX_PANELS = 16
 MAX_ENTITIES = 64
 STATE_ATTRIBUTES = {
-    "friendly_name", "brightness", "supported_features", "supported_color_modes",
+    "friendly_name", "brightness", "supported_features", "supported_color_modes", "assumed_state",
     "rgb_color", "hs_color", "xy_color", "color_mode", "color_temp_kelvin",
     "min_color_temp_kelvin", "max_color_temp_kelvin",
     "current_temperature", "temperature", "min_temp", "max_temp", "target_temp_step",

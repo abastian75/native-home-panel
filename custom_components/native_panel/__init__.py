@@ -340,6 +340,12 @@ class PanelHub:
             raise ValueError("Update this touchscreen firmware before using additional systems. Your saved layout was not changed.")
         if any(rule[key].startswith("sunset") for rule in config.get("schedules", []) for key in ("on_time", "off_time")) and "sunset_schedules" not in capabilities:
             raise ValueError("Update this touchscreen firmware before using sunset schedules. Your saved layout was not changed.")
+        if config.get("night", {}).get("enabled") and "night_mode" not in capabilities:
+            raise ValueError("Update this touchscreen firmware before using night mode. Your saved layout was not changed.")
+        if config["menu"].get("default_system") and "default_system" not in capabilities:
+            raise ValueError("Update this touchscreen firmware before choosing a default system. Your saved layout was not changed.")
+        if config["screensaver"]["mode"] == "clock" and "clock_saver" not in capabilities:
+            raise ValueError("Update this touchscreen firmware before using the clock screensaver. Your saved layout was not changed.")
         refs = config["screensaver"]["photos"] + ([config["theme"]["background_asset"]] if config["theme"].get("background_asset") else [])
         if any(asset not in record["assets"] for asset in refs):
             raise ValueError("Theme references a photo not uploaded to this panel")
@@ -419,7 +425,7 @@ class PanelHub:
         capabilities = raw.get("capabilities", [])
         if not isinstance(capabilities, list) or len(capabilities) > 8 or any(not isinstance(value, str) or len(value) > 40 for value in capabilities):
             raise ValueError("Invalid touchscreen capabilities")
-        supported = sorted(set(capabilities) & {"hide_all_systems", "system_memberships", "sunset_schedules"})
+        supported = sorted(set(capabilities) & {"hide_all_systems", "system_memberships", "sunset_schedules", "clock_saver", "night_mode", "default_system"})
         lock = self.sync_locks.setdefault(device_id, asyncio.Lock())
         async with lock:
             record = self.record(device_id)
@@ -486,12 +492,26 @@ class PanelHub:
                     pin = None
             record["seen"] = time.time()
             states = self.state_payload(record["config"])
-            result = {"revision": record["revision"], "config": record["config"] if raw.get("revision") != record["revision"] else None, "states": states, "name": record["name"], "results": results, "alerts": self.active_alerts(record), **clock_metadata(self.hass)}
+            result = {"revision": record["revision"], "config": record["config"] if raw.get("revision") != record["revision"] else None, "states": states, "name": record["name"], "results": results, "alerts": self.active_alerts(record), "weather": self.weather(), **clock_metadata(self.hass)}
             if len(json.dumps(result, ensure_ascii=False).encode()) > MAX_JSON:
                 raise ValueError("Panel response exceeds 64 KiB; select fewer entities")
             if time.monotonic() - self.last_save > 30:
                 await self.save()
             return result
+
+    def weather(self):
+        """Condition and temperature for the panel header/clock; none when HA has no weather entity."""
+        # shortcut: first weather entity in HA; add a per-panel choice if a home ever has several.
+        ids = sorted(getattr(self.hass.states, "async_entity_ids", lambda domain: [])("weather"))
+        state = self.hass.states.get(ids[0]) if ids else None
+        if state is None or state.state in ("unavailable", "unknown"):
+            return None
+        temperature = state.attributes.get("temperature")
+        return {
+            "condition": str(state.state)[:32],
+            "temperature": temperature if isinstance(temperature, (int, float)) and not isinstance(temperature, bool) and math.isfinite(temperature) else None,
+            "unit": str(state.attributes.get("temperature_unit") or "")[:4],
+        }
 
     def alarmo_sensors(self, alarm_entity):
         """Read Alarmo's configured sensors only; never access its user store."""

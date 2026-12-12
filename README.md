@@ -1,6 +1,6 @@
 # Set up a Home Panel without AI
 
-Companion 0.7.16 · Elecrow Advanced 10.1-inch ESP32-P4 V1.2 / 1024×600 only.
+Companion 0.7.17 · Elecrow Advanced 10.1-inch ESP32-P4 V1.2 / 1024×600 only.
 
 The companion configures your tablet; firmware 0.9.13 adds square adaptive tiles alongside the existing thermostat and menus. You configure existing Home Assistant entities; the app does not discover or provision your lights, alarm or other equipment into Home Assistant for you.
 
@@ -89,6 +89,12 @@ The firmware compatibility check remains enforced. If an older tablet blocks add
 ## Compact cover and Security controls (0.7.16 /0.9.13)
 
 Narrow shade tiles show name, status and three dots. Tap the tile or dots to open full cover controls. Position shortcuts use Closed (0%),25%,50%,75% and Open (100%); Stop remains available when supported. Alarm sensor names and badges use explicit14px regular text, independent of the firmware default font. Layout → Show All systems removes the aggregate menu entry without deleting individual systems or controls.
+
+## Default system, clock screensaver and night mode (0.7.17 / firmware 0.9.14)
+
+Layout has a default system and a return delay (0-3600 seconds, 0 = only on wake). The tablet opens that system when it wakes and after the delay without a touch. It keeps the current room if that room has the system, otherwise it opens All rooms when shown. The Screensaver tab adds a clock screensaver and a red, dimmed night mode.
+
+These need firmware 0.9.14 or later, which is not published yet. Tablets on 0.9.13 keep working and their saved layout; the editor blocks publishing only these new options.
 
 ## Sunset schedule triggers (0.7.16 /0.9.13)
 

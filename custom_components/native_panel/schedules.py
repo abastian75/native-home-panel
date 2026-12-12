@@ -129,7 +129,10 @@ def binding_plans(config):
 
 def clock_metadata(hass):
     zone = getattr(hass.config, "time_zone", None) or "UTC"
-    return {"time_zone": zone, "server_date": datetime.now(ZoneInfo(zone)).date().isoformat()}
+    now = datetime.now(ZoneInfo(zone))
+    # server_time + utc_offset let panels run a local clock between syncs (offset tracks DST).
+    return {"time_zone": zone, "server_date": now.date().isoformat(), "server_time": int(now.timestamp()),
+            "utc_offset": int(now.utcoffset().total_seconds())}
 
 
 class ScheduleEngine:

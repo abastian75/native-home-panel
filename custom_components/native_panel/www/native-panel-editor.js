@@ -11,6 +11,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   screensaver: {mode: "off", idle_seconds: 60, interval_seconds: 30, photos: []},
   security: {alarm_entity: "", sensor_entities: []}, alerts: [], schedules: [],
 });
+const NIGHT_DEFAULT = {enabled: false, start: "22:30", end: "06:00", off_minutes: 10, brightness: 30};
 const copy = value => JSON.parse(JSON.stringify(value));
 const textBytes = value => new TextEncoder().encode(value).length;
 const validText = (value,maximum) => typeof value==="string" && value.trim().length>0 && textBytes(value)<=maximum && !/[\u0000-\u001f]/.test(value);
@@ -44,6 +45,7 @@ export function firmwareFeatureErrors(config,capabilities=[]) {
   if(config.menu?.show_all_systems===false&&!capabilities.includes("hide_all_systems"))errors.push("Update touchscreen firmware before hiding All systems. This draft stays saved locally.");
   if(config.entities?.some(entity=>entity.additional_systems?.length)&&!capabilities.includes("system_memberships"))errors.push("Update touchscreen firmware before using additional systems. This draft stays saved locally.");
   if((config.schedules||[]).some(rule=>[rule.on_time,rule.off_time].some(value=>typeof value==="string"&&value.startsWith("sunset")))&&!capabilities.includes("sunset_schedules"))errors.push("Update touchscreen firmware before using sunset schedules. This draft stays saved locally.");
+  if(config.menu?.default_system&&!capabilities.includes("default_system"))errors.push("Update touchscreen firmware before choosing a default system. This draft stays saved locally.");
   return errors;
 }
 export function normalizeConfig(value) {
@@ -112,6 +114,7 @@ export function setSystemEnabled(config,sources,name,enabled) {
   if(!enabled) {
     const removed=removeSystemAssignments(next,name);
     for(const room of next.rooms)room.systems=room.systems.filter(s=>s!==name);
+    if(next.menu.default_system===name)next.menu.default_system="";
     if(removed.has(next.security.alarm_entity))next.security.alarm_entity="";
   }
   const errors=validateConfig(next,{draft:true});if(errors.length)throw new Error(errors.join(" "));return next;
@@ -171,6 +174,7 @@ export function renameCatalog(config,kind,oldName,newName) {
   if(config[kind].some(item=>item.name===newName&&item.name!==oldName))throw new Error("That name is already in use.");
   const item=config[kind].find(item=>item.name===oldName);if(!item)throw new Error("Selection no longer exists.");
   item.name=newName;
+  if(kind==="systems"&&config.menu?.default_system===oldName)config.menu.default_system=newName;
   for(const entity of config.entities)if(entity[kind==="rooms"?"room":"system"]===oldName)entity[kind==="rooms"?"room":"system"]=newName;
   if(kind==="systems")for(const entity of config.entities)if(entity.additional_systems)entity.additional_systems=entity.additional_systems.map(name=>name===oldName?newName:name);
   if(kind==="systems")for(const room of config.rooms){room.systems=room.systems.map(name=>name===oldName?newName:name);if(room.system_labels)room.system_labels=Object.fromEntries(Object.entries(room.system_labels).map(([name,label])=>[name===oldName?newName:name,label]));}
@@ -359,6 +363,7 @@ export function validateConfig(config,{draft=false}={}) {
   if (![0,1].includes(config.theme?.border_width)) errors.push("Button borders must be off (0) or on (1).");
   if (!["rooms","systems"].includes(config.menu?.vertical) || !["left","right"].includes(config.menu?.side) || !["top","bottom"].includes(config.menu?.horizontal)) errors.push("Choose supported menu positions.");
   for(const option of ["show_all_rooms","show_all_systems"])if(Object.hasOwn(config.menu||{},option)&&typeof config.menu[option]!=="boolean")errors.push("Show All rooms/systems must be on or off.");
+  if(Object.hasOwn(config.menu||{},"return_seconds")&&(!Number.isInteger(config.menu.return_seconds)||config.menu.return_seconds<0||config.menu.return_seconds>3600))errors.push("Return to default system must be 0–3600 seconds.");
   if (!Array.isArray(config.entities) || config.entities.length > 64) errors.push("Choose no more than 64 control entities.");
   if(Object.hasOwn(config,"rooms")||Object.hasOwn(config,"systems")) {
     if(!Array.isArray(config.rooms)||config.rooms.length>32||!Array.isArray(config.systems)||config.systems.length>24)errors.push("Use at most 32 rooms and 24 systems.");
@@ -386,11 +391,19 @@ export function validateConfig(config,{draft=false}={}) {
     if (!validText(e.label,80) || !validText(e.room,64) || !validText(e.system,64)) errors.push("Each entity needs a label (up to 80 UTF-8 bytes), room and system (up to 64 bytes), with no control characters.");
   }
   const saver = config.screensaver;
-  if (!["off","photos"].includes(saver?.mode)) errors.push("Choose a supported screensaver mode.");
+  if (!["off","photos","clock"].includes(saver?.mode)) errors.push("Choose a supported screensaver mode.");
   if (!Number.isInteger(saver?.idle_seconds) || saver.idle_seconds < 15 || saver.idle_seconds > 3600) errors.push("Screensaver delay must be 15–3600 seconds.");
   if (!Number.isInteger(saver?.interval_seconds) || saver.interval_seconds < 5 || saver.interval_seconds > 3600) errors.push("Photo interval must be 5–3600 seconds.");
   if (!Array.isArray(saver?.photos) || saver.photos.length > 20) errors.push("Choose no more than 20 screensaver photos.");
   if (saver?.mode === "photos" && !saver.photos?.length) errors.push("Upload a photo before enabling the photo screensaver.");
+  const night = config.night;
+  if (night !== undefined) {
+    const hhmm = /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/;
+    if (typeof night!=="object"||night===null||typeof night.enabled!=="boolean") errors.push("Night mode needs an on/off choice.");
+    else if (!hhmm.test(night.start)||!hhmm.test(night.end)||night.start===night.end) errors.push("Night mode needs different start and end times (HH:MM).");
+    else if (!Number.isInteger(night.off_minutes)||night.off_minutes<0||night.off_minutes>240) errors.push("Night screen-off must be 0–240 minutes.");
+    else if (!Number.isInteger(night.brightness)||night.brightness<5||night.brightness>100) errors.push("Night brightness must be 5–100%.");
+  }
   const security = config.security || {alarm_entity:"",sensor_entities:[]};
   if (typeof security.alarm_entity!=="string" || security.alarm_entity && (security.alarm_entity.length>255 || !/^alarm_control_panel\.[a-z0-9_]+$/.test(security.alarm_entity) || !draft&&!ids.has(security.alarm_entity))) errors.push("Selected alarm must be included in Rooms. In Security, add it to a room or choose No alarm selected before publishing.");
   if (!Array.isArray(security.sensor_entities) || security.sensor_entities.length > 64 || security.sensor_entities.some(id=>typeof id!=="string" || id.length>255 || !/^(binary_sensor|cover)\.[a-z0-9_]+$/.test(id)) || new Set(security.sensor_entities).size!==security.sensor_entities.length) errors.push("Security statuses must be up to 64 unique binary sensors or covers.");
@@ -472,7 +485,7 @@ export function configurationChanges(before,after) {
     for(const [name,item] of old)if(!current.has(name))lines.push(`${label} removed: ${item.label||name}`);
     if([...old.keys()].join("\n")!==[...current.keys()].join("\n")&&old.size===current.size&&[...old.keys()].every(name=>current.has(name)))lines.push(`${label} order changed`);
   }
-  for(const key of ["name","menu","theme","security","alerts","schedules","screensaver"])if(JSON.stringify(before[key])!==JSON.stringify(after[key]))lines.push(`${key==="menu"?"Layout":key[0].toUpperCase()+key.slice(1)} updated`);
+  for(const key of ["name","menu","theme","security","alerts","schedules","screensaver","night"])if(JSON.stringify(before[key])!==JSON.stringify(after[key]))lines.push(`${key==="menu"?"Layout":key[0].toUpperCase()+key.slice(1)} updated`);
   return lines;
 }
 
@@ -672,8 +685,9 @@ export class NativePanelEditor extends BaseElement {
     }
     else {
       const parts = el.dataset.field.split("."); let target = this._config;
+      if (parts[0]==="night" && !this._config.night) this._config.night = {...NIGHT_DEFAULT};
       for (const part of parts.slice(0,-1)) target = target[part];
-      target[parts.at(-1)] = el.type === "checkbox" ? (["menu.show_all_rooms","menu.show_all_systems"].includes(el.dataset.field)?el.checked:(el.checked?1:0)) : el.type === "number" || el.type === "range" ? Number(el.value) : el.value;
+      target[parts.at(-1)] = el.type === "checkbox" ? (["menu.show_all_rooms","menu.show_all_systems","night.enabled"].includes(el.dataset.field)?el.checked:(el.checked?1:0)) : el.type === "number" || el.type === "range" ? Number(el.value) : el.value;
     }
   }
   _storeScheduleField(el) {
@@ -914,6 +928,14 @@ export class NativePanelEditor extends BaseElement {
     this._notice = "Theme exported. Panel identity and entity assignments are not included.";
   }
   _option(value,label,current,disabled=false) { return `<option value="${escapeHTML(value)}" ${value===current?"selected":""} ${disabled?"disabled":""}>${escapeHTML(label)}</option>`; }
+  _nightSection() {
+    const n={...NIGHT_DEFAULT,...(this._config.night||{})};
+    return `<h2>Night mode</h2><p>For bedside panels. During these hours everything turns red and dims; the clock screensaver shows when idle and the screen turns off after the night screen-off time. During the day the screen stays on. On/off and the hours can also be changed on the touchscreen (Setup › Night mode); once changed there, the touchscreen setting is used.</p>`+
+      `<label class="checkbox-field"><input type="checkbox" aria-label="Use night mode" data-field="night.enabled" ${n.enabled?"checked":""}>Use night mode</label>`+
+      this._field("Night starts","night.start",n.start,"time")+this._field("Night ends","night.end",n.end,"time")+
+      this._field("Screen off after inactivity at night (minutes, 0 = never)","night.off_minutes",n.off_minutes,"number",'min="0" max="240" step="1"')+
+      this._field("Night brightness (%)","night.brightness",n.brightness,"number",'min="5" max="100" step="1"');
+  }
   _field(label,field,value,type="text",extra="") {
     return `<label class="field"><span>${escapeHTML(label)}</span><input aria-label="${escapeHTML(label)}" type="${type}" data-field="${field}" value="${escapeHTML(value)}" ${extra}></label>`;
   }
@@ -1023,7 +1045,7 @@ export class NativePanelEditor extends BaseElement {
     } else if(action==="builder-delete-system") {
       const system=this._config.systems[Number(button.dataset.index)];
       if(this._config.entities.some(e=>entitySystems(e).includes(system.name)))throw new Error("Move or remove this system's controls before deleting it. No controls were deleted.");
-      this._systemEditing="";this._config.systems=this._config.systems.filter(s=>s!==system);for(const r of this._config.rooms){r.systems=r.systems.filter(name=>name!==system.name);if(r.system_labels){delete r.system_labels[system.name];if(!Object.keys(r.system_labels).length)delete r.system_labels;}}
+      this._systemEditing="";this._config.systems=this._config.systems.filter(s=>s!==system);if(this._config.menu.default_system===system.name)this._config.menu.default_system="";for(const r of this._config.rooms){r.systems=r.systems.filter(name=>name!==system.name);if(r.system_labels){delete r.system_labels[system.name];if(!Object.keys(r.system_labels).length)delete r.system_labels;}}
     } else if(action==="builder-add-alarm") {
       const id=this._config.security.alarm_entity,roomName=value("alarm-room"),systemName=value("alarm-system");
       if(!id.startsWith("alarm_control_panel."))throw new Error("Choose an available alarm first.");
@@ -1231,7 +1253,7 @@ export class NativePanelEditor extends BaseElement {
   }
   _layout() {
     const c = this._config;
-    return `<h2>Layout</h2><p>One room/system layout, with menus positioned to suit the wall.</p>${this._field("Panel name in Home Assistant","name",c.name,"text",'maxlength="63"')}${this._select("Vertical menu","menu.vertical",[["rooms","Rooms"],["systems","Systems"]],c.menu.vertical)}${this._select("Vertical menu position","menu.side",[["left","Left"],["right","Right"]],c.menu.side)}${this._select("Horizontal menu position","menu.horizontal",[["bottom","Bottom"],["top","Top"]],c.menu.horizontal)}<label class="checkbox-field"><input type="checkbox" aria-label="Show All rooms" data-field="menu.show_all_rooms" ${c.menu.show_all_rooms!==false?"checked":""}>Show All rooms</label><p class="hint">When hidden, the panel opens on the first configured room.</p><label class="checkbox-field"><input type="checkbox" aria-label="Show All systems" data-field="menu.show_all_systems" ${c.menu.show_all_systems!==false?"checked":""}>Show All systems</label><p class="hint">When hidden, the first available system is selected. Controls still appear in each assigned system.</p><p class="hint">The horizontal menu shows ${c.menu.vertical==="rooms"?"systems":"rooms"}. All systems combines controls within the selected room.</p><h3>Local setup stays on the touchscreen</h3><p>Wi-Fi, Home Assistant pairing, brightness, screen-off timeout, touch wake and speaker volume remain available on the device, even when HA is offline.</p>`;
+    return `<h2>Layout</h2><p>One room/system layout, with menus positioned to suit the wall.</p>${this._field("Panel name in Home Assistant","name",c.name,"text",'maxlength="63"')}${this._select("Vertical menu","menu.vertical",[["rooms","Rooms"],["systems","Systems"]],c.menu.vertical)}${this._select("Vertical menu position","menu.side",[["left","Left"],["right","Right"]],c.menu.side)}${this._select("Horizontal menu position","menu.horizontal",[["bottom","Bottom"],["top","Top"]],c.menu.horizontal)}<label class="checkbox-field"><input type="checkbox" aria-label="Show All rooms" data-field="menu.show_all_rooms" ${c.menu.show_all_rooms!==false?"checked":""}>Show All rooms</label><p class="hint">When hidden, the panel opens on the first configured room.</p><label class="checkbox-field"><input type="checkbox" aria-label="Show All systems" data-field="menu.show_all_systems" ${c.menu.show_all_systems!==false?"checked":""}>Show All systems</label><p class="hint">When hidden, the first available system is selected. Controls still appear in each assigned system.</p>${this._select("Default system","menu.default_system",[["","None (stay where left)"],...systemsForRoom(c,"").map(name=>[name,name])],c.menu.default_system||"")}${this._field("Return to default system after (seconds, 0 = only on wake)","menu.return_seconds",c.menu.return_seconds||0,"number",'min="0" max="3600" step="1"')}<p class="hint">The touchscreen opens the default system when it wakes, and goes back to it after this much inactivity on another system.</p><p class="hint">The horizontal menu shows ${c.menu.vertical==="rooms"?"systems":"rooms"}. All systems combines controls within the selected room.</p><h3>Local setup stays on the touchscreen</h3><p>Wi-Fi, Home Assistant pairing, brightness, screen-off timeout, touch wake and speaker volume remain available on the device, even when HA is offline.</p>`;
   }
   _theme() {
     const t = this._config.theme,modern=Object.entries(MODERN_BLUE_THEME).every(([key,value])=>t[key]===value);
@@ -1239,7 +1261,7 @@ export class NativePanelEditor extends BaseElement {
   }
   _photos() {
     const s = this._config.screensaver;
-    return `<h2>Photo screensaver</h2><p>Show your photos while the panel is idle. The first touch returns to controls without activating them.</p>${this._select("Screensaver mode","screensaver.mode",[["off","Off"],["photos","Photo frame"]],s.mode)}${this._field("Start after inactivity (seconds)","screensaver.idle_seconds",s.idle_seconds,"number",'min="15" max="3600" step="1"')}${this._field("Change photo every (seconds)","screensaver.interval_seconds",s.interval_seconds,"number",'min="5" max="3600" step="1"')}<button data-action="photo">Upload photos</button><p class="hint">${s.photos.length} of 20 photos · JPEG/PNG up to 4 MiB each. Screen-off timing is configured on the touchscreen.</p><ol class="photo-list">${s.photos.map((id,i)=>`<li><span>Photo ${i+1}</span><button class="danger" data-action="remove-photo" data-index="${i}">Remove photo ${i+1}</button></li>`).join("")}</ol>`;
+    return `<h2>Screensaver</h2><p>Show your photos, or a large clock with the date and weather, while the panel is idle. The first touch returns to controls without activating them.</p>${this._select("Screensaver mode","screensaver.mode",[["off","Off"],["photos","Photo frame"],["clock","Clock (time, date and weather)"]],s.mode)}${this._field("Start after inactivity (seconds)","screensaver.idle_seconds",s.idle_seconds,"number",'min="15" max="3600" step="1"')}${this._field("Change photo every (seconds)","screensaver.interval_seconds",s.interval_seconds,"number",'min="5" max="3600" step="1"')}<button data-action="photo">Upload photos</button><p class="hint">${s.photos.length} of 20 photos · JPEG/PNG up to 4 MiB each. Screen-off timing is configured on the touchscreen.</p><ol class="photo-list">${s.photos.map((id,i)=>`<li><span>Photo ${i+1}</span><button class="danger" data-action="remove-photo" data-index="${i}">Remove photo ${i+1}</button></li>`).join("")}</ol>${this._nightSection()}`;
   }
   _screenAppearance() {
     const theme=this._config.theme,asset=this._assetCache?.get(theme.background_asset);
@@ -1493,6 +1515,6 @@ const CSS = `
 
 `;
 if(globalThis.customElements) {
-  if(!customElements.get("native-panel-editor-0-7-16"))customElements.define("native-panel-editor-0-7-16",NativePanelEditor);
+  if(!customElements.get("native-panel-editor-0-7-17"))customElements.define("native-panel-editor-0-7-17",NativePanelEditor);
   if(!customElements.get("native-panel-editor"))customElements.define("native-panel-editor",class extends NativePanelEditor {});
 }

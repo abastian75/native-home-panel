@@ -55,7 +55,7 @@ def known_keys(value, keys):
         raise ValueError("Unsupported configuration field")
 
 def normalize_config(raw):
-    known_keys(raw, {"schema", "name", "theme", "menu", "rooms", "systems", "entities", "screensaver", "security", "alerts", "schedules"})
+    known_keys(raw, {"schema", "name", "theme", "menu", "rooms", "systems", "entities", "screensaver", "security", "alerts", "schedules", "night"})
     legacy_catalogs = "rooms" not in raw and "systems" not in raw
     if not legacy_catalogs and not ("rooms" in raw and "systems" in raw):
         raise ValueError("Provide both room and system catalogs")
@@ -85,7 +85,7 @@ def normalize_config(raw):
             raise ValueError("Invalid background asset")
         result["theme"]["background_asset"] = theme["background_asset"]
     menu = raw.get("menu", {})
-    known_keys(menu, {"vertical", "side", "horizontal", "show_all_rooms", "show_all_systems"})
+    known_keys(menu, {"vertical", "side", "horizontal", "show_all_rooms", "show_all_systems", "default_system", "return_seconds"})
     for key, choices in {"vertical": {"rooms", "systems"}, "side": {"left", "right"}, "horizontal": {"top", "bottom"}}.items():
         if key in menu:
             if not isinstance(menu[key], str) or menu[key] not in choices:
@@ -96,6 +96,12 @@ def normalize_config(raw):
             if not isinstance(menu[option], bool):
                 raise ValueError("Show All rooms/systems must be true or false")
             result["menu"][option] = menu[option]
+    if menu.get("default_system"):
+        if not isinstance(menu["default_system"], str) or len(menu["default_system"]) > 64:
+            raise ValueError("Invalid default system")
+        result["menu"]["default_system"] = menu["default_system"]
+    if "return_seconds" in menu:
+        result["menu"]["return_seconds"] = integer(menu["return_seconds"], 0, 3600)
     entities = raw.get("entities", [])
     if not isinstance(entities, list) or len(entities) > MAX_ENTITIES:
         raise ValueError("Select at most 64 entities")
@@ -197,7 +203,7 @@ def normalize_config(raw):
                     raise ValueError("Each control must reference an existing room and enabled linked or persistent systems")
     saver = raw.get("screensaver", {})
     known_keys(saver, {"mode", "idle_seconds", "interval_seconds", "photos"})
-    if not isinstance(saver.get("mode", "off"), str) or saver.get("mode", "off") not in {"off", "photos"}:
+    if not isinstance(saver.get("mode", "off"), str) or saver.get("mode", "off") not in {"off", "photos", "clock"}:
         raise ValueError("Invalid screensaver mode")
     result["screensaver"]["mode"] = saver.get("mode", "off")
     for key, low, high in (("idle_seconds", 10, 86400), ("interval_seconds", 5, 3600)):
@@ -209,6 +215,24 @@ def normalize_config(raw):
     if result["screensaver"]["mode"] == "photos" and not photos:
         raise ValueError("Add a photo before enabling the screensaver")
     result["screensaver"]["photos"] = list(dict.fromkeys(photos))
+    if "night" in raw:   # optional: red night mode for bedside panels; absent = off
+        night = raw["night"]
+        if not isinstance(night, dict):
+            raise ValueError("Invalid night mode")
+        known_keys(night, {"enabled", "start", "end", "off_minutes", "brightness"})
+        if not isinstance(night.get("enabled", False), bool):
+            raise ValueError("Night mode on/off must be true or false")
+        times = {}
+        for key, default in (("start", "22:30"), ("end", "06:00")):
+            value = night.get(key, default)
+            if not isinstance(value, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value):
+                raise ValueError("Night mode times must be HH:MM")
+            times[key] = value
+        if times["start"] == times["end"]:
+            raise ValueError("Night mode start and end must differ")
+        result["night"] = {"enabled": night.get("enabled", False), **times,
+                           "off_minutes": integer(night.get("off_minutes", 10), 0, 240),
+                           "brightness": integer(night.get("brightness", 30), 5, 100)}
     security = raw.get("security", {})
     known_keys(security, {"alarm_entity", "sensor_entities"})
     alarm = text(security.get("alarm_entity", ""), 255, empty=True)
@@ -288,6 +312,12 @@ def action_service(entity_id, action, value=None, attributes=None, code=None):
         if attrs is not None and domain == "climate" and "supported_features" in attrs:
             require_feature(attrs, 256 if action == "on" else 128)
         return domain, simple[domain][action], data
+    if domain == "light" and action in {"mark_on", "mark_off"}:
+        # RF lights (Bond bridge) only have an assumed state: correct what HA believes, sending no RF.
+        if attrs is not None and not attrs.get("assumed_state"):
+            raise ValueError("Only lights whose state HA cannot read back can be marked")
+        data["power_state"] = action == "mark_on"
+        return "bond", "set_light_power_tracked_state", data
     if domain == "light" and action == "set_brightness":
         if attrs is not None and not light_modes(attrs) - {"onoff", "unknown"}:
             raise ValueError("Light does not support brightness")
