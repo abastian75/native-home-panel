@@ -430,7 +430,14 @@ def light_modes(attrs):
     return {mode for mode in modes if isinstance(mode, str)} if isinstance(modes, (list, tuple)) else set()
 
 
+def aligned_min_temp(attrs):
+    """Lowest setpoint on the step grid; ecobee reports 7 °C as 44.6 °F, which would shift every setpoint by 0.1."""
+    minimum, step = attrs.get("min_temp"), attrs.get("target_temp_step")
+    if not minimum or not step: return minimum
+    return round(math.ceil(round(minimum / step, 6)) * step, 6)
+
 def validate_temperature(value, attrs):
+    if "min_temp" in attrs: attrs = {**attrs, "min_temp": aligned_min_temp(attrs)}
     minimum = finite_number(attrs.get("min_temp", -100), -100, 200)
     maximum = finite_number(attrs.get("max_temp", 200), -100, 200)
     value = finite_number(value, minimum, maximum)

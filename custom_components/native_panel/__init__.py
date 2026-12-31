@@ -32,7 +32,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.event import async_track_time_change
 
 from .const import DEFAULT_CONFIG, DOMAIN, MAX_JSON, MAX_PANELS, MAX_UPLOAD, VERSION, STATE_ATTRIBUTES
-from .model import ASSET_RE, DEVICE_RE, DOMAINS, SYSTEMS, action_service, alert_condition, integer, normalize_config, security_eligible, text, token_hash
+from .model import ASSET_RE, DEVICE_RE, DOMAINS, SYSTEMS, action_service, alert_condition, integer, normalize_config, security_eligible, text, token_hash, aligned_min_temp
 from .schedules import SCHEDULE_DOMAINS, ScheduleEngine, binding_plans, clock_metadata, execution_plan, schedule_eligible
 
 
@@ -275,6 +275,7 @@ class PanelHub:
                 result[key] = items
             elif key == "open_sensors" and isinstance(value, dict):
                 result[key] = {eid: bounded_string(label) if isinstance(label, str) else bool(label) for eid, label in list(value.items())[:64] if isinstance(eid, str) and eid.startswith("binary_sensor.")}
+        if "min_temp" in result: result["min_temp"] = aligned_min_temp(result)
         return result
 
     def active_alerts(self, record, now=None):

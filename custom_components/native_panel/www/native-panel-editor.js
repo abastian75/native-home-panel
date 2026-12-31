@@ -1515,6 +1515,6 @@ const CSS = `
 
 `;
 if(globalThis.customElements) {
-  if(!customElements.get("native-panel-editor-0-7-17"))customElements.define("native-panel-editor-0-7-17",NativePanelEditor);
+  if(!customElements.get("native-panel-editor-0-7-18"))customElements.define("native-panel-editor-0-7-18",NativePanelEditor);
   if(!customElements.get("native-panel-editor"))customElements.define("native-panel-editor",class extends NativePanelEditor {});
 }

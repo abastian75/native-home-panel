@@ -1,6 +1,6 @@
 # Set up a Home Panel without AI
 
-Companion 0.7.17 · Elecrow Advanced 10.1-inch ESP32-P4 V1.2 / 1024×600 only.
+Companion 0.7.18 · Elecrow Advanced 10.1-inch ESP32-P4 V1.2 / 1024×600 only.
 
 The companion configures your tablet; firmware 0.9.13 adds square adaptive tiles alongside the existing thermostat and menus. You configure existing Home Assistant entities; the app does not discover or provision your lights, alarm or other equipment into Home Assistant for you.
 
