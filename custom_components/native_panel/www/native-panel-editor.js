@@ -40,11 +40,14 @@ export function removeSystemAssignments(config,name,roomName="") {
   if(removed.has(config.security.alarm_entity))config.security.alarm_entity="";
   return removed;
 }
+// Same rule as the panel: these controls switch their page to the larger card layout.
+export function isChoice(entity){return ["select","number"].includes(entity.entity_id?.split(".")[0])||Boolean(entity.note||entity.status_entity);}
 export function firmwareFeatureErrors(config,capabilities=[]) {
   const errors=[];
   if(config.menu?.show_all_systems===false&&!capabilities.includes("hide_all_systems"))errors.push("Update touchscreen firmware before hiding All systems. This draft stays saved locally.");
   if(config.entities?.some(entity=>entity.additional_systems?.length)&&!capabilities.includes("system_memberships"))errors.push("Update touchscreen firmware before using additional systems. This draft stays saved locally.");
   if((config.schedules||[]).some(rule=>[rule.on_time,rule.off_time].some(value=>typeof value==="string"&&value.startsWith("sunset")))&&!capabilities.includes("sunset_schedules"))errors.push("Update touchscreen firmware before using sunset schedules. This draft stays saved locally.");
+  if((config.entities||[]).some(entity=>isChoice(entity))&&!capabilities.includes("choice_controls"))errors.push("Update touchscreen firmware before using choice, number or status-line controls. This draft stays saved locally.");
   if(config.menu?.default_system&&!capabilities.includes("default_system"))errors.push("Update touchscreen firmware before choosing a default system. This draft stays saved locally.");
   return errors;
 }
@@ -174,6 +177,7 @@ export function renameCatalog(config,kind,oldName,newName) {
   if(config[kind].some(item=>item.name===newName&&item.name!==oldName))throw new Error("That name is already in use.");
   const item=config[kind].find(item=>item.name===oldName);if(!item)throw new Error("Selection no longer exists.");
   item.name=newName;
+  if(kind==="rooms")for(const alert of config.alerts||[])if(alert.room===oldName)alert.room=newName;
   if(kind==="systems"&&config.menu?.default_system===oldName)config.menu.default_system=newName;
   for(const entity of config.entities)if(entity[kind==="rooms"?"room":"system"]===oldName)entity[kind==="rooms"?"room":"system"]=newName;
   if(kind==="systems")for(const entity of config.entities)if(entity.additional_systems)entity.additional_systems=entity.additional_systems.map(name=>name===oldName?newName:name);
@@ -277,10 +281,12 @@ export function describeCapabilities(entity, state) {
   if (domain === "alarm_control_panel") return ["Alarm state",has(1)?"Arm home":null,has(2)?"Arm away":null,has(4)?"Arm night":null,has(32)?"Arm vacation":null,has(16)?"Arm custom bypass":null,"Disarm (PIN if required)"].filter(Boolean);
   if (domain === "cover") return [has(1)?"Open":null,has(2)?"Close":null,has(8)?"Stop":null,has(4)?"Position":null].filter(Boolean);
   if (["sensor","binary_sensor"].includes(domain)) return ["Read-only status"];
+  if (domain === "select") return [a.options?.length?`Choices: ${a.options.join(", ")}`:"Choices from Home Assistant",a.options?.length>4?"More than 4 choices: shown but not changeable on the panel":"Press and hold to change"];
+  if (domain === "number") return [`Slider${a.min!==undefined&&a.max!==undefined?`: ${a.min}–${a.max}`:""}`];
   return ["State", "Home Assistant supported actions"];
 }
 export function systemFor(domain) {
-  return ({light:"Lights",switch:"Switches",climate:"Climate",cover:"Covers",lock:"Security",alarm_control_panel:"Security",camera:"Cameras",fan:"Fans",scene:"Scenes",script:"Scenes",sensor:"Sensors",binary_sensor:"Sensors"})[domain] || "Other";
+  return ({light:"Lights",switch:"Switches",climate:"Climate",cover:"Covers",lock:"Security",alarm_control_panel:"Security",camera:"Cameras",fan:"Fans",scene:"Scenes",script:"Scenes",sensor:"Sensors",binary_sensor:"Sensors",select:"Controls",number:"Controls"})[domain] || "Other";
 }
 export function makeEntity(source) {
   return {entity_id: source.entity_id, label: defaultLabel(source.name || source.entity_id), room: defaultLabel(source.room || "Unassigned",64), system: defaultLabel(source.system || systemFor(source.domain || source.entity_id.split(".")[0]),64)};
@@ -307,6 +313,15 @@ export function adaptiveGrid(count) {
 }
 export function layoutControlPages(entities) {
   const climates=entities.filter(e=>e.entity_id.startsWith("climate.")),others=entities.filter(e=>!e.entity_id.startsWith("climate.")),pages=[];
+  if(others.some(isChoice)) {
+    for(const entity of climates)pages.push([{entity,x:0,y:0,width:369,height:430,featured:true}]);
+    const rows=others.some(e=>e.entity_id.startsWith("number.")),size=rows?3:6;
+    for(let offset=0;offset<others.length;offset+=size) {
+      const chunk=others.slice(offset,offset+size),columns=rows?1:chunk.length<=4?2:3,gap=columns===3?11:10,width=Math.floor((748-(columns-1)*gap)/columns),height=rows?136:209;
+      pages.push(chunk.map((entity,i)=>({entity,x:(i%columns)*(width+gap),y:Math.floor(i/columns)*(height+10),width,height,featured:false,choice:/^(select|number|sensor|binary_sensor)\./.test(entity.entity_id)})));
+    }
+    return pages;
+  }
   let consumed=0;
   for(const climate of climates) {
     const neighbors=others.slice(consumed,consumed+6);consumed+=neighbors.length;
@@ -388,6 +403,7 @@ export function validateConfig(config,{draft=false}={}) {
     if (typeof e.entity_id !== "string" || e.entity_id.length>255 || !/^[a-z_]+\.[a-z0-9_]+$/.test(e.entity_id) || ids.has(e.entity_id)) errors.push("Each entity must have a unique Home Assistant ID of at most 255 characters.");
     ids.add(e.entity_id);
     if(Object.hasOwn(e,"additional_systems")&&(!Array.isArray(e.additional_systems)||e.additional_systems.length>23||new Set(e.additional_systems).size!==e.additional_systems.length||e.additional_systems.includes(e.system)||e.additional_systems.some(name=>!validText(name,64))))errors.push("Additional systems must be up to 23 unique valid names excluding the primary system.");
+    if (e.note && !validText(e.note,48)) errors.push("Notes can use up to 48 UTF-8 bytes.");
     if (!validText(e.label,80) || !validText(e.room,64) || !validText(e.system,64)) errors.push("Each entity needs a label (up to 80 UTF-8 bytes), room and system (up to 64 bytes), with no control characters.");
   }
   const saver = config.screensaver;
@@ -414,6 +430,7 @@ export function validateConfig(config,{draft=false}={}) {
     if (typeof alert.id!=="string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(alert.id) || alertIds.has(alert.id)) errors.push("Each alert needs a unique stable ID.");
     alertIds.add(alert.id);
     if (typeof alert.entity_id!=="string" || alert.entity_id.length>255 || !/^[a-z_]+\.[a-z0-9_]+$/.test(alert.entity_id)) errors.push("Choose a target entity for every alert (ID up to 255 characters).");
+    if (alert.detail && !validText(alert.detail,80)) errors.push("An alert's second line can use up to 80 UTF-8 bytes.");
     if (!validText(alert.label,80)) errors.push("Alert labels must contain 1–80 UTF-8 bytes and no control characters.");
     if (!["open","on","off","unavailable"].includes(alert.condition)) errors.push("Choose a supported alert condition.");
     if (alert.condition==="open" && typeof alert.entity_id==="string" && !/^(binary_sensor|cover)\./.test(alert.entity_id)) errors.push("The Open condition needs a binary sensor or cover. Use On, Off or Unavailable for other entities.");
@@ -675,7 +692,8 @@ export class NativePanelEditor extends BaseElement {
   _storeField(el) {
     if (el.dataset.alertField) this._config.alerts[Number(el.dataset.index)][el.dataset.alertField] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value;
     else if (el.dataset.entityField) {
-      const entity=this._config.entities[Number(el.dataset.index)];entity[el.dataset.entityField]=el.value;
+      const entity=this._config.entities[Number(el.dataset.index)];entity[el.dataset.entityField]=el.type==="checkbox"?el.checked:el.value;
+      if(["note","status_entity","resume_entity","read_only"].includes(el.dataset.entityField)&&!entity[el.dataset.entityField])delete entity[el.dataset.entityField];
       if(el.dataset.entityField==="system"&&entity.additional_systems){entity.additional_systems=entity.additional_systems.filter(name=>name!==entity.system);if(!entity.additional_systems.length)delete entity.additional_systems;}
       if(["room","system"].includes(el.dataset.entityField)) {
         if(!this._config.rooms.some(r=>r.name===entity.room))this._config.rooms.push({name:entity.room,systems:[]});
@@ -1114,7 +1132,12 @@ export class NativePanelEditor extends BaseElement {
   }
   _entityEditor(entity,i) {
 
-    return `<li class="entity-inspector"><div class="inspector-scroll"><h2>Edit control</h2><div class="inspector-title">${this._icon(entity)}<div><strong>${escapeHTML(entity.label)}</strong><small>${escapeHTML(entity.entity_id)}</small></div></div><label class="field"><span>Label</span><input aria-label="Control label" data-entity-field="label" data-index="${i}" maxlength="80" value="${escapeHTML(entity.label)}"></label><label class="field"><span>Room</span><select aria-label="Control room" data-entity-field="room" data-index="${i}">${this._config.rooms.map(room=>this._option(room.name,room.name,entity.room)).join("")}</select></label><p class="hint">Changing room moves this control and its system memberships on this panel only.</p><fieldset class="membership-picker"><legend>Show in systems</legend>${systemsForRoom(this._config,entity.room).map(name=>`<label class="checkbox-field"><input type="checkbox" aria-label="Show ${escapeHTML(entity.label)} in ${escapeHTML(name)}" data-membership="${escapeHTML(name)}" data-index="${i}" ${entitySystems(entity).includes(name)?"checked":""}>${escapeHTML(roomSystemCaption(this._config,entity.room,name))}</label>`).join("")}</fieldset><p class="shared-note">One entity. Label, state, order and schedules stay shared across its systems.</p>${this._entitySchedules(entity,i)}<details class="capabilities"><summary>Automatic controls</summary><ul>${describeCapabilities(this._source(entity.entity_id),this._state(entity.entity_id)).map(item=>`<li>${escapeHTML(item)}</li>`).join("")}</ul><p class="hint">Home Assistant capabilities determine the tablet's controls.</p><h3>Defaults</h3><div class="row"><button data-action="defaults" data-index="${i}">Restore HA defaults</button></div></details></div><div class="inspector-remove"><button class="danger" data-action="workspace-remove-placement" data-entity="${escapeHTML(entity.entity_id)}" data-system="${escapeHTML(entitySystems(entity).includes(this._editingSystem)?this._editingSystem:entity.system)}">Remove from ${escapeHTML(entitySystems(entity).includes(this._editingSystem)?roomSystemLabel(this._config,entity.room,this._editingSystem):roomSystemLabel(this._config,entity.room,entity.system))}</button><button class="danger" data-action="workspace-remove-room" data-entity="${escapeHTML(entity.entity_id)}">Remove from room</button></div></li>`;
+    return `<li class="entity-inspector"><div class="inspector-scroll"><h2>Edit control</h2><div class="inspector-title">${this._icon(entity)}<div><strong>${escapeHTML(entity.label)}</strong><small>${escapeHTML(entity.entity_id)}</small></div></div><label class="field"><span>Label</span><input aria-label="Control label" data-entity-field="label" data-index="${i}" maxlength="80" value="${escapeHTML(entity.label)}"></label><label class="field"><span>Room</span><select aria-label="Control room" data-entity-field="room" data-index="${i}">${this._config.rooms.map(room=>this._option(room.name,room.name,entity.room)).join("")}</select></label>${this._choiceFields(entity,i)}<p class="hint">Changing room moves this control and its system memberships on this panel only.</p><fieldset class="membership-picker"><legend>Show in systems</legend>${systemsForRoom(this._config,entity.room).map(name=>`<label class="checkbox-field"><input type="checkbox" aria-label="Show ${escapeHTML(entity.label)} in ${escapeHTML(name)}" data-membership="${escapeHTML(name)}" data-index="${i}" ${entitySystems(entity).includes(name)?"checked":""}>${escapeHTML(roomSystemCaption(this._config,entity.room,name))}</label>`).join("")}</fieldset><p class="shared-note">One entity. Label, state, order and schedules stay shared across its systems.</p>${this._entitySchedules(entity,i)}<details class="capabilities"><summary>Automatic controls</summary><ul>${describeCapabilities(this._source(entity.entity_id),this._state(entity.entity_id)).map(item=>`<li>${escapeHTML(item)}</li>`).join("")}</ul><p class="hint">Home Assistant capabilities determine the tablet's controls.</p><h3>Defaults</h3><div class="row"><button data-action="defaults" data-index="${i}">Restore HA defaults</button></div></details></div><div class="inspector-remove"><button class="danger" data-action="workspace-remove-placement" data-entity="${escapeHTML(entity.entity_id)}" data-system="${escapeHTML(entitySystems(entity).includes(this._editingSystem)?this._editingSystem:entity.system)}">Remove from ${escapeHTML(entitySystems(entity).includes(this._editingSystem)?roomSystemLabel(this._config,entity.room,this._editingSystem):roomSystemLabel(this._config,entity.room,entity.system))}</button><button class="danger" data-action="workspace-remove-room" data-entity="${escapeHTML(entity.entity_id)}">Remove from room</button></div></li>`;
+  }
+  _choiceFields(entity,i) {
+    const domain=entity.entity_id.split(".")[0];if(!["select","number","sensor","binary_sensor"].includes(domain))return "";
+    const pick=(field,label,domains)=>`<label class="field"><span>${label}</span><select aria-label="${label}" data-entity-field="${field}" data-index="${i}">${this._option("","None",entity[field]||"")}${Object.values(this._hass?.states||{}).filter(s=>domains.includes(s.entity_id.split(".")[0])).map(s=>s.entity_id).concat(entity[field]||[]).filter((id,n,all)=>all.indexOf(id)===n).sort().map(id=>this._option(id,id,entity[field])).join("")}</select></label>`;
+    return `<label class="field"><span>Note under the value</span><input aria-label="Note under the value" data-entity-field="note" data-index="${i}" maxlength="48" value="${escapeHTML(entity.note||"")}"></label>${pick("status_entity","Live status line",["binary_sensor","sensor"])}${domain==="number"?pick("resume_entity","Use schedule button",["button"]):""}${["select","number"].includes(domain)?`<label class="checkbox-field"><input type="checkbox" data-entity-field="read_only" data-index="${i}" ${entity.read_only?"checked":""}>View only on this panel</label>`:""}`;
   }
   _controlInspector() {
     const index=this._config.entities.findIndex(entity=>entity.entity_id===this._editingEntity);
@@ -1233,7 +1256,7 @@ export class NativePanelEditor extends BaseElement {
       const delay = this._delayDraft(alert);
       const candidates = [...this._data.entities];
       if (alert.entity_id && !candidates.some(e=>e.entity_id===alert.entity_id)) candidates.push({entity_id:alert.entity_id,name:`${alert.entity_id} (not currently available)`});
-      return `<li><div class="entity-top"><h3>${escapeHTML(alert.label||"New alert")}</h3><button class="danger" data-action="delete-alert" data-index="${i}" aria-label="Delete ${escapeHTML(alert.label||"new alert")}">Delete rule</button></div><label class="field"><span>Target entity</span><select aria-label="Target entity for alert ${i+1}" data-alert-field="entity_id" data-index="${i}"><option value="">Choose an entity</option>${candidates.map(e=>this._option(e.entity_id,`${e.name||e.entity_id} · ${e.entity_id}`,alert.entity_id)).join("")}</select></label><label class="field"><span>Alert label</span><input aria-label="Label for alert ${i+1}" data-alert-field="label" data-index="${i}" maxlength="80" value="${escapeHTML(alert.label)}"></label><div class="entity-fields"><label class="field"><span>Watch for</span><select aria-label="Condition for alert ${i+1}" data-alert-field="condition" data-index="${i}">${[["open","Open"],["on","On"],["off","Off"],["unavailable","Unavailable"]].map(([value,label])=>this._option(value,label,alert.condition)).join("")}</select></label><div class="delay-fields"><label class="field"><span>Delay amount</span><input aria-label="Delay amount for alert ${i+1}" type="number" min="0" step="any" data-delay-amount="${escapeHTML(alert.id)}" data-index="${i}" value="${escapeHTML(delay.amount)}"></label><label class="field"><span>Delay unit</span><select aria-label="Delay unit for alert ${i+1}" data-delay-unit="${escapeHTML(alert.id)}" data-index="${i}">${[["seconds","Seconds"],["minutes","Minutes"],["hours","Hours"]].map(([value,label])=>this._option(value,label,delay.unit)).join("")}</select></label><p class="hint" data-delay-feedback="${escapeHTML(alert.id)}">${escapeHTML(delay.error||`${alert.delay_seconds} seconds stored exactly`)}</p></div></div><label class="checkbox-field"><input type="checkbox" data-alert-field="enabled" data-index="${i}" ${alert.enabled?"checked":""}>Enable this alert</label><p class="hint">Open means a binary sensor is on, or a cover is open/opening/closing. Delay requires the condition to remain true. Maximum 24 hours; fractions must resolve to whole seconds. Changing units preserves the exact stored delay. Publish to apply rule changes.</p></li>`;
+      return `<li><div class="entity-top"><h3>${escapeHTML(alert.label||"New alert")}</h3><button class="danger" data-action="delete-alert" data-index="${i}" aria-label="Delete ${escapeHTML(alert.label||"new alert")}">Delete rule</button></div><label class="field"><span>Target entity</span><select aria-label="Target entity for alert ${i+1}" data-alert-field="entity_id" data-index="${i}"><option value="">Choose an entity</option>${candidates.map(e=>this._option(e.entity_id,`${e.name||e.entity_id} · ${e.entity_id}`,alert.entity_id)).join("")}</select></label><label class="field"><span>Alert label</span><input aria-label="Label for alert ${i+1}" data-alert-field="label" data-index="${i}" maxlength="80" value="${escapeHTML(alert.label)}"></label><label class="field"><span>Second line (optional)</span><input aria-label="Second line for alert ${i+1}" data-alert-field="detail" data-index="${i}" maxlength="80" value="${escapeHTML(alert.detail||"")}"></label><label class="field"><span>Show in room's Alerts system</span><select aria-label="Room for alert ${i+1}" data-alert-field="room" data-index="${i}">${this._option("","Top Alerts button only",alert.room||"")}${this._config.rooms.map(room=>this._option(room.name,room.name,alert.room)).join("")}</select></label><label class="checkbox-field"><input type="checkbox" data-alert-field="warning" data-index="${i}" ${alert.warning?"checked":""}>Amber warning instead of red</label><div class="entity-fields"><label class="field"><span>Watch for</span><select aria-label="Condition for alert ${i+1}" data-alert-field="condition" data-index="${i}">${[["open","Open"],["on","On"],["off","Off"],["unavailable","Unavailable"]].map(([value,label])=>this._option(value,label,alert.condition)).join("")}</select></label><div class="delay-fields"><label class="field"><span>Delay amount</span><input aria-label="Delay amount for alert ${i+1}" type="number" min="0" step="any" data-delay-amount="${escapeHTML(alert.id)}" data-index="${i}" value="${escapeHTML(delay.amount)}"></label><label class="field"><span>Delay unit</span><select aria-label="Delay unit for alert ${i+1}" data-delay-unit="${escapeHTML(alert.id)}" data-index="${i}">${[["seconds","Seconds"],["minutes","Minutes"],["hours","Hours"]].map(([value,label])=>this._option(value,label,delay.unit)).join("")}</select></label><p class="hint" data-delay-feedback="${escapeHTML(alert.id)}">${escapeHTML(delay.error||`${alert.delay_seconds} seconds stored exactly`)}</p></div></div><label class="checkbox-field"><input type="checkbox" data-alert-field="enabled" data-index="${i}" ${alert.enabled?"checked":""}>Enable this alert</label><p class="hint">Open means a binary sensor is on, or a cover is open/opening/closing. Delay requires the condition to remain true. Maximum 24 hours; fractions must resolve to whole seconds. Changing units preserves the exact stored delay. Publish to apply rule changes.</p></li>`;
     }).join("")}</ol>`}`;
   }
   _entitySchedules(entity,index) {
@@ -1279,8 +1302,8 @@ export class NativePanelEditor extends BaseElement {
     this._previewPage=0;this._sensorPreviewPage=0;this._render();
   }
   _previewSystemWheel(systems,selected,g,delta=0,kind="systems") {
-    const values=(kind==="rooms"?this._config.menu.show_all_rooms:this._config.menu.show_all_systems)===false?systems:["",...systems],slots=carouselSlots(values,selected,delta),icons={Lights:"M9 18h6m-5 3h4M8 14a6 6 0 1 1 8 0l-1 3H9Z",HVAC:"M12 3v18M4 7l16 10M4 17 20 7M9 5l3 3 3-3M9 19l3-3 3 3",Climate:"M12 3v18M4 7l16 10M4 17 20 7",Covers:"M5 3h14v14H5Zm0 4h14M5 11h14M5 15h14M12 17v4",Switches:"M7 3h10v18H7Zm5 5v2m0 4v2",Security:"M12 3 4 6v6c0 5 8 9 8 9s8-4 8-9V6Z",Fans:"M12 11C2 2 18 0 14 10m-1 2c13-3 6 12 0 3m-2-2c-3 13-12 0-2-1",Cameras:"M3 6h13v12H3Zm13 4 5-3v10l-5-3"};
-    const cards=slots.map(slot=>{const title=kind==="rooms"?slot.value||"All rooms":slot.value?roomSystemLabel(this._config,this._room,slot.value):"All systems",path=kind==="rooms"?"m3 11 9-8 9 8M6 9v12h12V9M10 21v-7h4v7":slot.value?icons[slot.value]||"M5 5h5v5H5Zm9 0h5v5h-5ZM5 14h5v5H5Zm9 0h5v5h-5Z":"m3 11 9-8 9 8M6 9v12h12V9M10 21v-7h4v7",small=Math.abs(slot.distance)>1.5||title.length>7,active=slot.value===selected;
+    const values=(kind==="rooms"?this._config.menu.show_all_rooms:this._config.menu.show_all_systems)===false?systems:["",...systems],slots=carouselSlots(values,selected,delta),icons={Water:"M12 3s7 8 7 12a7 7 0 0 1-14 0c0-4 7-12 7-12z",Power:"M12 3v9M6.5 6.5a8 8 0 1 0 11 0",Flow:"M3 8q4.5-4 9 0t9 0M3 14q4.5-4 9 0t9 0M3 20q4.5-4 9 0t9 0",Alerts:"M12 4 2.5 20h19zM12 10v5m0 2v1",Lights:"M9 18h6m-5 3h4M8 14a6 6 0 1 1 8 0l-1 3H9Z",HVAC:"M12 3v18M4 7l16 10M4 17 20 7M9 5l3 3 3-3M9 19l3-3 3 3",Climate:"M12 3v18M4 7l16 10M4 17 20 7",Covers:"M5 3h14v14H5Zm0 4h14M5 11h14M5 15h14M12 17v4",Switches:"M7 3h10v18H7Zm5 5v2m0 4v2",Security:"M12 3 4 6v6c0 5 8 9 8 9s8-4 8-9V6Z",Fans:"M12 11C2 2 18 0 14 10m-1 2c13-3 6 12 0 3m-2-2c-3 13-12 0-2-1",Cameras:"M3 6h13v12H3Zm13 4 5-3v10l-5-3"};
+    const cards=slots.map(slot=>{const title=kind==="rooms"?slot.value||"All rooms":slot.value?roomSystemLabel(this._config,this._room,slot.value):"All systems",path=kind==="rooms"||title==="Home"?"m3 11 9-8 9 8M6 9v12h12V9M10 21v-7h4v7":slot.value?icons[slot.value]||"M5 5h5v5H5Zm9 0h5v5h-5ZM5 14h5v5H5Zm9 0h5v5h-5Z":"m3 11 9-8 9 8M6 9v12h12V9M10 21v-7h4v7",small=Math.abs(slot.distance)>1.5||title.length>7,active=slot.value===selected;
       const face=active?`<defs><linearGradient id="wheel-focus-fill" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#4C7783"/><stop offset="1" stop-color="#1B3642"/></linearGradient></defs><rect x="1.5" y="1.5" width="${slot.width-3}" height="${slot.height-3}" rx="8" fill="url(#wheel-focus-fill)" fill-opacity=".86" stroke="#BFFAFF" stroke-width="3"/>`:`<path d="${wheelFacePath(slot.width,slot.height,slot.distance)}" fill="#293D4C" fill-opacity=".706" stroke="#A5BECF" stroke-opacity=".47"/>`;
       return `<button class="native-control native-wheel-card ${active?"selected":""}" data-action="preview-${kind==="rooms"?"room":"system"}" data-value="${escapeHTML(slot.value)}" aria-label="${escapeHTML(title)}" aria-pressed="${active}" style="left:${slot.x}px;top:${slot.y}px;width:${slot.width}px;height:${slot.height}px;"><svg class="native-wheel-face" width="${slot.width}" height="${slot.height}" viewBox="0 0 ${slot.width} ${slot.height}" aria-hidden="true">${face}</svg><svg class="native-wheel-icon" style="left:${(slot.width-24)/2}px;top:${Math.abs(slot.distance)>1.5?5:8}px" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="${path}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span style="left:5px;bottom:1px;width:${slot.width-10}px;height:${small?18:24}px;font-size:${small?14:20}px;line-height:${small?18:24}px">${escapeHTML(title)}</span></button>`;}).join("");
     const track='<svg class="native-wheel-track" width="804" height="78" viewBox="0 0 804 78" aria-hidden="true"><path d="M56 60 Q402 88 748 60" stroke="#C8FAFF" stroke-width="12" opacity=".078"/><path d="M56 60 Q402 88 748 60" stroke="#C8FAFF" stroke-width="6" opacity=".216"/><path d="M56 60 Q402 88 748 60" stroke="#C8FAFF" stroke-width="2" opacity=".902"/></svg>';
@@ -1323,8 +1346,8 @@ export class NativePanelEditor extends BaseElement {
     if(this._tab==="security"||(alarm?entitySystems(alarm).includes(this._system):this._system==="Security")&&(c.security.alarm_entity||c.security.sensor_entities.length))return this._previewSecurity();
     const visible=filterEntities(c.entities,this._room,this._system),pages=layoutControlPages(visible);
     this._previewPage=Math.max(0,Math.min(this._previewPage||0,pages.length-1));
-    const cards=(pages[this._previewPage]||[]).map(slot=>slot.featured?this._previewClimateHero(slot.entity,slot.x,slot.y,slot.height):this._previewCard(slot.entity,slot.x,slot.y,slot.height,slot.width)).join("");
-    return this._previewFrame(cards||`<p class="native-empty-fixed">No controls in this selection.<br>Choose another room or system, or publish a layout from Home Assistant.</p>`,false,visible.length,Math.max(1,pages.length));
+    const cards=(pages[this._previewPage]||[]).map(slot=>slot.choice?this._previewChoice(slot.entity,slot.x,slot.y,slot.height,slot.width):slot.featured?this._previewClimateHero(slot.entity,slot.x,slot.y,slot.height):this._previewCard(slot.entity,slot.x,slot.y,slot.height,slot.width)).join("");
+    return this._previewFrame(cards||(this._system==="Alerts"?this._previewAlerts():"")||`<p class="native-empty-fixed">No controls in this selection.<br>Choose another room or system, or publish a layout from Home Assistant.</p>`,false,visible.length,Math.max(1,pages.length));
   }
 
   _previewClimateHero(entity,x,y,height) {
@@ -1348,6 +1371,33 @@ export class NativePanelEditor extends BaseElement {
     const available=Array.isArray(a.hvac_modes)?a.hvac_modes:[],modes=[...new Set([...["off","heat","cool"].filter(m=>available.includes(m)),...available])].slice(0,3);
     body+=modes.map((value,i)=>{const label=value.replaceAll("_"," ");return this._previewButton(label[0].toUpperCase()+label.slice(1),14+i*117,tall?370:268,109,44,{selected:state?.state===value});}).join("");
     return `<article class="native-card native-climate-hero ${offline?"unavailable":""}" style="left:${x}px;top:${y}px;width:369px;height:${height}px" data-preview-entity="${escapeHTML(entity.entity_id)}"><h3 style="left:14px;top:14px;width:285px;height:30px;font-size:24px">${escapeHTML(entity.label)}</h3><span class="native-card-state" style="left:14px;top:${range?54:tall?316:240}px;width:341px;height:26px;line-height:26px;font-size:20px;text-align:center">${escapeHTML(`Current ${current} / ${mode}`)}</span>${body}</article>`;
+  }
+  _previewChoice(entity,x,y,height,width) {
+    const state=this._state(entity.entity_id),domain=entity.entity_id.split(".")[0],a=state?.attributes||this._source(entity.entity_id).attributes||{},offline=!state||["unavailable","unknown",""].includes(state.state),wide=height===136;
+    const source=entity.status_entity?this._state(entity.status_entity):null,live=!source||["unavailable","unknown",""].includes(source.state)?"":entity.status_entity.startsWith("binary_sensor.")?(source.state==="on"?"Running":"Not running"):`${source.state}${source.attributes?.unit_of_measurement?` ${source.attributes.unit_of_measurement}`:""}`;
+    const span=(text,style)=>`<span class="native-card-state" style="position:absolute;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;${style}">${escapeHTML(text)}</span>`;
+    const option=(text,left,top,w,h,fill,ink)=>`<button class="native-control" disabled style="left:${left}px;top:${top}px;width:${w}px;height:${h}px;border-radius:12px;background:${fill};color:${ink};font-size:${text.split(" ").some(word=>word.length*12>w)?14:20}px;opacity:1">${escapeHTML(text)}</button>`;
+    let line=live||entity.note||"",body="";
+    if(domain==="select"&&!entity.read_only) {
+      const options=(a.options||[]).length<=4?a.options||[]:[],off=state?.state==="Off",h=wide?64:78,w=options.length?Math.floor((width-28-(options.length-1)*8)/options.length):0;
+      line=offline?"Unavailable":!options.length?`${state.state}: change in Home Assistant`:off?"Switched off":line||"Hold to change";
+      body=span(line,`${wide?`left:430px;top:14px;width:${width-444}px;text-align:right`:`left:14px;top:58px;width:${width-28}px`};height:26px;font-size:20px;${off?"color:#FF9A8C":""}`)+options.map((text,i)=>{const on=!offline&&text===state.state;return option(text,14+i*(w+8),height-14-h,w,h,on?text==="Off"?"#FF9A8C":"var(--panel-accent)":"#33425A",on?"#101820":"var(--panel-fg)");}).join("");
+    } else if(domain==="number"&&!entity.read_only) {
+      const min=Number(a.min??0),max=Number(a.max??100),value=Number(state?.state),percent=offline||max<=min?0:Math.max(0,Math.min(100,(value-min)/(max-min)*100)),track=entity.resume_entity?width-218:width-60;
+      body=span(offline?"--":`${value}${a.unit_of_measurement||""}`,"left:434px;top:10px;width:120px;height:30px;font-size:24px;text-align:right")+span(offline?"Unavailable":line,`left:570px;top:14px;width:${width-584}px;height:26px;font-size:20px;text-align:right`)
+        +`<span style="position:absolute;left:30px;top:78px;width:${track}px;height:18px;border-radius:9px;background:linear-gradient(90deg,var(--panel-accent) ${percent}%,#405363 ${percent}%)"></span><span style="position:absolute;left:${10+track*percent/100}px;top:67px;width:40px;height:40px;border-radius:50%;background:var(--panel-accent)"></span>`+(entity.resume_entity?option("Use schedule",width-158,54,144,64,"var(--panel-button)","var(--panel-fg)"):"");
+    } else {
+      const numeric=state?.state!==""&&Number.isFinite(Number(state?.state)),unit=a.unit_of_measurement||"",raw=(state?.state||"").replaceAll("_"," ");
+      let text=offline?"No data":numeric?`${Number(Number(state.state).toFixed(unit.includes("°")?1:2))}${unit?` ${unit}`:""}`:raw[0].toUpperCase()+raw.slice(1);
+      if(domain==="binary_sensor"&&!offline){const on=state.state==="on",kind=a.device_class;text=kind==="moisture"?on?"Wet":"Dry":kind==="running"?on?"Running":"Stopped":["door","window","opening","garage_door"].includes(kind)?on?"Open":"Closed":["motion","occupancy","presence"].includes(kind)?on?"Detected":"Clear":on?"Active":"Clear";}
+      body=span(text,`left:14px;top:${wide?50:62}px;width:${width-28}px;height:58px;font-size:${text.length*27>width-28?24:48}px`)+span(line,`left:14px;top:${height-46}px;width:${width-28}px;height:26px;font-size:20px`);
+    }
+    return `<article class="native-card ${offline?"unavailable":""}" style="left:${x}px;top:${y}px;width:${width}px;height:${height}px" data-preview-entity="${escapeHTML(entity.entity_id)}"><h3 style="left:14px;top:12px;width:${wide?400:width-28}px;height:30px;font-size:${width>=369?24:20}px">${escapeHTML(entity.label)}</h3>${body}</article>`;
+  }
+  _previewAlerts() {
+    const alerts=(this._data.panels.find(p=>p.device_id===this._selected)?.alerts||[]).filter(a=>a.room===this._room).sort((a,b)=>Number(Boolean(a.warning))-Number(Boolean(b.warning)));
+    if(!alerts.length)return '<p class="native-empty-fixed">No alerts</p>';
+    return alerts.slice(0,alerts.length>4?3:4).map((a,i)=>`<article class="native-card" style="left:0;top:${i*102}px;width:748px;height:92px;${a.warning?"":"background:#6A221E"}"><h3 style="left:14px;top:14px;width:720px;height:30px;font-size:24px;color:${a.warning?"#FFC876":"#fff"}">${escapeHTML(a.label)}</h3><span class="native-card-state" style="left:14px;top:52px;width:720px;height:26px;font-size:20px">${escapeHTML(a.detail||a.state)}</span></article>`).join("")+(alerts.length>4?`<p style="position:absolute;left:14px;top:332px;margin:0">${alerts.length-3} more. Tap Alerts at the top to see them all.</p>`:"");
   }
   _previewCard(entity,x,y,height=209,width=369) {
     const source=this._source(entity.entity_id),state=this._state(entity.entity_id),domain=entity.entity_id.split(".")[0],attributes=state?.attributes||source.attributes||{},features=Number(attributes.supported_features)||0;
@@ -1515,6 +1565,6 @@ const CSS = `
 
 `;
 if(globalThis.customElements) {
-  if(!customElements.get("native-panel-editor-0-7-18"))customElements.define("native-panel-editor-0-7-18",NativePanelEditor);
+  if(!customElements.get("native-panel-editor-0-7-19"))customElements.define("native-panel-editor-0-7-19",NativePanelEditor);
   if(!customElements.get("native-panel-editor"))customElements.define("native-panel-editor",class extends NativePanelEditor {});
 }

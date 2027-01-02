@@ -12,8 +12,8 @@ DEVICE_RE = re.compile(r"^[a-f0-9]{12}$")
 ASSET_RE = re.compile(r"^[a-f0-9]{32}$")
 ENTITY_RE = re.compile(r"^[a-z_]+\.[a-z0-9_]+$")
 COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
-DOMAINS = {"light", "switch", "fan", "climate", "cover", "lock", "alarm_control_panel", "camera", "sensor", "binary_sensor", "scene", "script", "button"}
-SYSTEMS = {"light": "Lights", "switch": "Switches", "fan": "Fans", "climate": "HVAC", "cover": "Covers", "lock": "Security", "alarm_control_panel": "Security", "camera": "Cameras", "sensor": "Sensors", "binary_sensor": "Sensors", "scene": "Scenes", "script": "Scenes", "button": "Actions"}
+DOMAINS = {"light", "switch", "fan", "climate", "cover", "lock", "alarm_control_panel", "camera", "sensor", "binary_sensor", "scene", "script", "button", "select", "number"}
+SYSTEMS = {"light": "Lights", "switch": "Switches", "fan": "Fans", "climate": "HVAC", "cover": "Covers", "lock": "Security", "alarm_control_panel": "Security", "camera": "Cameras", "sensor": "Sensors", "binary_sensor": "Sensors", "scene": "Scenes", "script": "Scenes", "button": "Actions", "select": "Controls", "number": "Controls"}
 
 def security_eligible(entity_id, attributes, name="", alarmo_managed=False):
     """One policy for picker and save validation; detection entities, not video."""
@@ -115,7 +115,7 @@ def normalize_config(raw):
         schedule_ids.add(normalized["id"])
         result["schedules"].append(normalized)
     for entity in entities:
-        known_keys(entity, {"entity_id", "label", "room", "system", "icon", "schedule_ids", "additional_systems"})
+        known_keys(entity, {"entity_id", "label", "room", "system", "icon", "schedule_ids", "additional_systems", "note", "status_entity", "read_only", "resume_entity"})
         eid = entity.get("entity_id")
         if not isinstance(eid, str) or len(eid) > 255 or not ENTITY_RE.fullmatch(eid) or eid.split(".")[0] not in DOMAINS or eid in seen:
             raise ValueError("Invalid, unsupported or duplicate entity")
@@ -131,6 +131,22 @@ def normalize_config(raw):
             record["additional_systems"] = names
         if "icon" in entity:
             record["icon"] = text(entity["icon"], 80, empty=True)
+        domain = eid.split(".")[0]
+        if entity.get("note"): record["note"] = text(entity["note"], 48)
+        if entity.get("status_entity"):
+            status = entity["status_entity"]
+            if not isinstance(status, str) or len(status) > 255 or not ENTITY_RE.fullmatch(status) or status.split(".")[0] not in {"binary_sensor", "sensor"}:
+                raise ValueError("A control's status line must come from a sensor")
+            record["status_entity"] = status
+        if "read_only" in entity:
+            if not isinstance(entity["read_only"], bool) or domain not in {"select", "number"}:
+                raise ValueError("View only applies to choice and number controls")
+            if entity["read_only"]: record["read_only"] = True
+        if entity.get("resume_entity"):
+            resume = entity["resume_entity"]
+            if domain != "number" or not isinstance(resume, str) or len(resume) > 255 or not ENTITY_RE.fullmatch(resume) or not resume.startswith("button."):
+                raise ValueError("Use schedule needs a button entity on a number control")
+            record["resume_entity"] = resume
         if "schedule_ids" in entity:
             bindings = entity["schedule_ids"]
             if eid.split(".")[0] not in SCHEDULE_DOMAINS or not isinstance(bindings, list) or len(bindings) > 8 or any(not isinstance(sid, str) or not SCHEDULE_ID_RE.fullmatch(sid) or sid not in schedule_ids for sid in bindings) or len(set(bindings)) != len(bindings):
@@ -247,7 +263,7 @@ def normalize_config(raw):
         raise ValueError("Maximum 32 alert rules")
     rule_ids = set()
     for rule in rules:
-        known_keys(rule, {"id", "entity_id", "label", "condition", "delay_seconds", "enabled"})
+        known_keys(rule, {"id", "entity_id", "label", "condition", "delay_seconds", "enabled", "room", "detail", "warning"})
         rule_id = text(rule.get("id"), 64)
         if not re.fullmatch(r"[a-zA-Z0-9_-]+", rule_id) or rule_id in rule_ids:
             raise ValueError("Alert IDs must be unique letters, numbers, underscores or hyphens")
@@ -264,6 +280,10 @@ def normalize_config(raw):
         if not isinstance(enabled, bool):
             raise ValueError("Alert enabled must be true or false")
         result["alerts"].append({"id": rule_id, "entity_id": eid, "label": text(rule.get("label", eid), 80), "condition": condition, "delay_seconds": integer(rule.get("delay_seconds", 0), 0, 86400), "enabled": enabled})
+        if rule.get("room"): result["alerts"][-1]["room"] = text(rule["room"], 64)
+        if rule.get("detail"): result["alerts"][-1]["detail"] = text(rule["detail"], 80)
+        if not isinstance(rule.get("warning", False), bool): raise ValueError("Alert warning must be true or false")
+        if rule.get("warning"): result["alerts"][-1]["warning"] = True
     if len(json.dumps(result, ensure_ascii=False).encode()) > 49152:
         raise ValueError("Layout too large")
     return result
@@ -404,6 +424,15 @@ def action_service(entity_id, action, value=None, attributes=None, code=None):
         if attrs is not None: require_feature(attrs, 2)
         data["oscillating"] = value == "on"
         return domain, "oscillate", data
+    if domain == "select" and action == "select_option":
+        option = text(value, 64)
+        if attrs is not None: require_option(attrs, "options", option)
+        data["option"] = option
+        return domain, action, data
+    if domain == "number" and action == "set_value":
+        low, high = (attrs or {}).get("min", 0), (attrs or {}).get("max", 100)
+        data["value"] = finite_number(value, low, high)
+        return domain, action, data
     raise ValueError("Unsupported action")
 
 
@@ -456,4 +485,4 @@ def alert_condition(rule, state):
     if rule["condition"] == "unavailable": return value == "unavailable"
     if rule["condition"] == "open":
         return value == "on" if rule["entity_id"].startswith("binary_sensor.") else value in {"open", "opening", "closing"}
-    return value == rule["condition"]
+    return (value.lower() if rule["entity_id"].startswith("select.") else value) == rule["condition"]

@@ -253,7 +253,17 @@ class PanelHub:
             location = self.source_location(eid)
             if eid in overrides: location["room"] = overrides[eid]
             result[eid] = {"state": state.state if state else "unavailable", "attributes": attrs, **location}
+        for item in config["entities"]:
+            if item.get("status_entity"): result[item["entity_id"]]["status"] = self.status_line(self.hass.states.get(item["status_entity"]))
         return result
+
+    @staticmethod
+    def status_line(state):
+        """Short live text under a control's name; empty when the source has nothing to say."""
+        if state is None or state.state in {"unavailable", "unknown", ""}: return ""
+        if state.entity_id.startswith("binary_sensor."): return "Running" if state.state == "on" else "Not running"
+        unit = state.attributes.get("unit_of_measurement")
+        return f"{state.state} {unit}"[:48] if unit else state.state[:48]
 
     @staticmethod
     def metadata(state):
@@ -275,6 +285,14 @@ class PanelHub:
                 result[key] = items
             elif key == "open_sensors" and isinstance(value, dict):
                 result[key] = {eid: bounded_string(label) if isinstance(label, str) else bool(label) for eid, label in list(value.items())[:64] if isinstance(eid, str) and eid.startswith("binary_sensor.")}
+        # Only choice/number controls: many sensors also carry long option lists the panel never uses.
+        domain = getattr(state, "entity_id", "").split(".")[0]
+        if domain == "select":
+            result["options"] = [bounded_string(item, 64) for item in (state.attributes.get("options") or [])[:16] if isinstance(item, str)]
+        if domain == "number":
+            for key in ("min", "max", "step"):
+                value = state.attributes.get(key)
+                if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value): result[key] = value
         if "min_temp" in result: result["min_temp"] = aligned_min_temp(result)
         return result
 
@@ -294,7 +312,7 @@ class PanelHub:
             if tracked.get("since") is None or tracked["since"] > now:
                 tracked["since"] = now
             if now - tracked["since"] >= rule.get("delay_seconds", 0) and now >= tracked.get("ack_until", 0):
-                active.append({"id": rule["id"], "entity_id": rule["entity_id"], "label": rule["label"], "state": state.state if state else "unavailable"})
+                active.append({"id": rule["id"], "entity_id": rule["entity_id"], "label": rule["label"], "state": state.state if state else "unavailable", **{key: rule[key] for key in ("room", "detail", "warning") if key in rule}})
         return active
 
     @callback
@@ -339,6 +357,8 @@ class PanelHub:
             raise ValueError("Update this touchscreen firmware before hiding All systems. Your saved layout was not changed.")
         if any(entity.get("additional_systems") for entity in config["entities"]) and "system_memberships" not in capabilities:
             raise ValueError("Update this touchscreen firmware before using additional systems. Your saved layout was not changed.")
+        if any(entity["entity_id"].split(".")[0] in {"select", "number"} or any(key in entity for key in ("note", "status_entity")) for entity in config["entities"]) and "choice_controls" not in capabilities:
+            raise ValueError("Update this touchscreen firmware before using choice, number or status-line controls. Your saved layout was not changed.")
         if any(rule[key].startswith("sunset") for rule in config.get("schedules", []) for key in ("on_time", "off_time")) and "sunset_schedules" not in capabilities:
             raise ValueError("Update this touchscreen firmware before using sunset schedules. Your saved layout was not changed.")
         if config.get("night", {}).get("enabled") and "night_mode" not in capabilities:
@@ -355,6 +375,9 @@ class PanelHub:
             state = self.hass.states.get(item["entity_id"])
             if state is None:
                 raise ValueError(f"Entity does not exist: {item['entity_id']}")
+            for key in ("status_entity", "resume_entity"):
+                if item.get(key) and self.hass.states.get(item[key]) is None:
+                    raise ValueError(f"Entity does not exist: {item[key]}")
             added = set(item.get("schedule_ids", [])) - old_bindings.get(item["entity_id"], set())
             if added and not schedule_eligible(item["entity_id"], state.attributes):
                 raise ValueError("This entity does not advertise both scheduled on/off or open/close controls")
@@ -367,7 +390,7 @@ class PanelHub:
             state = self.hass.states.get(eid)
             if not security_eligible(eid, dict(state.attributes), getattr(state, "name", ""), eid in managed):
                 raise ValueError("Security monitoring accepts security-related detection sensors and doors, windows or garage covers; diagnostics, shades and video cameras are excluded")
-        all_alerts = [{"id": rule["id"], "entity_id": rule["entity_id"], "label": rule["label"], "state": "unavailable"} for rule in config["alerts"]]
+        all_alerts = [{"id": rule["id"], "entity_id": rule["entity_id"], "label": rule["label"], "state": "unavailable", **{key: rule[key] for key in ("room", "detail", "warning") if key in rule}} for rule in config["alerts"]]
         if len(json.dumps({"config": config, "states": self.state_payload(config), "alerts": all_alerts}, ensure_ascii=False).encode()) > MAX_JSON - 2048:
             raise ValueError("Layout and control metadata exceed the panel response limit; select fewer entities")
         previous_runtime = record.get("alert_runtime", {})
@@ -426,7 +449,7 @@ class PanelHub:
         capabilities = raw.get("capabilities", [])
         if not isinstance(capabilities, list) or len(capabilities) > 8 or any(not isinstance(value, str) or len(value) > 40 for value in capabilities):
             raise ValueError("Invalid touchscreen capabilities")
-        supported = sorted(set(capabilities) & {"hide_all_systems", "system_memberships", "sunset_schedules", "clock_saver", "night_mode", "default_system"})
+        supported = sorted(set(capabilities) & {"hide_all_systems", "system_memberships", "sunset_schedules", "clock_saver", "night_mode", "default_system", "choice_controls"})
         lock = self.sync_locks.setdefault(device_id, asyncio.Lock())
         async with lock:
             record = self.record(device_id)
@@ -476,6 +499,13 @@ class PanelHub:
                     stateless_activation = eid.split(".")[0] in {"scene", "button"} and action.get("action") == "on"
                     if state is None or state.state == "unavailable" or state.state == "unknown" and not stateless_activation:
                         raise ValueError("Entity unavailable")
+                    item = next(entry for entry in record["config"]["entities"] if entry["entity_id"] == eid)
+                    if item.get("read_only"): raise ValueError("This control is view only")
+                    if action.get("action") == "resume" and item.get("resume_entity"):
+                        # The button is reachable only through the number it belongs to.
+                        eid, action = item["resume_entity"], {**action, "action": "on", "value": None}
+                        state = self.hass.states.get(eid)
+                        if state is None or state.state == "unavailable": raise ValueError("Entity unavailable")
                     domain, service, service_data = action_service(eid, action.get("action"), action.get("value"), attributes=dict(state.attributes), code=pin)
                     if not self.hass.services.has_service(domain, service):
                         raise ValueError("Entity action unavailable")
